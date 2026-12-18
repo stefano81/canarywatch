@@ -1,0 +1,153 @@
+# Monday submission runbook (2026-12-21)
+
+Goal: submit as much as possible, in the right order, without spending
+GPU past a failed gate. Everything below is code-complete and verified up
+to the point that costs GPU (the CPU smoke ran all five stages
+end-to-end on Friday; unit tests cover the math).
+
+Two tracks:
+
+- **Track B (data-quality / R1 baseline table)** — framing-independent.
+  Submittable Monday morning regardless of the Phase-0.5 reading.
+- **Track A (security escalation)** — gated on (1) the Phase-0.5 framing
+  decision from the paper session (arXiv 2605.24420 / 2606.10481 /
+  2611.37966) and (2) the calibration run.
+
+## 0. Pre-flight (Monday morning, ~15 min, one small job)
+
+```bash
+git pull && uv sync
+mkdir -p out
+# GPU sanity — fail in seconds if the node's GPU is mis-mounted:
+bsub -gpu "num=1:gmem=8000" -n 4 -M 16000 -W 00:15 \
+     -o out/cw_gpucheck_%J.out -e out/cw_gpucheck_%J.err \
+     bash scripts/smoke_gpu.sh
+```
+
+## 1. Calibration (Track A prerequisite, ~1 GPU-h, submit immediately)
+
+```bash
+bsub -gpu "num=1:gmem=8000" -n 4 -M 16000 -W 03:00 \
+     -o out/cw_cal_%J.out -e out/cw_cal_%J.err bash -c \
+     'bash scripts/job_1a.sh configs/experiments/calibrate_cifar10_resnet18.yaml 42 && \
+      uv run canary-experiment --stage calibrate --config configs/experiments/calibrate_cifar10_resnet18.yaml'
+```
+
+Writes `calibration_cifar10_resnet18.json` under the shared experiments
+dir; every cifar10/resnet18 pilot picks up `recommended_flag_thr`
+automatically. NOTE: the calibration file is per cache directory — it
+must be produced on the cluster's shared filesystem, not copied from a
+laptop.
+
+## 2a. Track B — submit regardless of Phase 0.5 (~3 GPU-h each)
+
+R1 detection-endpoint table: our detector vs AUM / forgetting /
+cartography / LT-IQR / mean+final loss / Isolation Forest, average
+precision + precision@k against injected-outlier ground truth.
+
+```bash
+for CFG in cifar10_resnet18_invert cifar10_subpop_resnet18; do
+  bsub -gpu "num=1:gmem=8000" -n 4 -M 16000 -W 03:00 \
+       -o out/cw_tb_${CFG}_%J.out -e out/cw_tb_${CFG}_%J.err \
+       bash scripts/job_trackb.sh configs/experiments/${CFG}.yaml 42
+done
+```
+
+Also run `--stage detect` on the Track-A canary runs once they exist
+(same table, canary ground truth) — `job_trackb.sh` works for any config.
+
+## 2b. Track A — security escalation (GATED)
+
+**Precondition:** the paper session's Phase-0.5 go decision. If the
+reading kills the detector framing, skip to Track B + the text tier and
+bank the negative result.
+
+Stage 1a per config (train + canary exposure, ~2 GPU-h each):
+
+```bash
+for CFG in cifar10_resnet18 cifar10_mlp cifar10_tinyvit cifar10_resnet18_timing; do
+  for SEED in 42 43 44; do
+    bsub -gpu "num=1:gmem=8000" -n 4 -M 16000 -W 03:00 \
+         -o out/cw_1a_${CFG}_s${SEED}_%J.out -e out/cw_1a_${CFG}_s${SEED}_%J.err \
+         bash scripts/job_1a.sh configs/experiments/${CFG}.yaml ${SEED}
+  done
+done
+```
+
+(TinyViT is the expensive one — submit it after the resnet18 seed 42
+report confirms plumbing on the cluster.)
+
+**Gate 1a:** every `report_exposure.json` must show
+`gate_correlation_ge_threshold: true`. Stop any config that fails it.
+
+Stage 1b after the gate (short GPU jobs, reuses checkpoints):
+
+```bash
+bsub -gpu "num=1:gmem=8000" -n 4 -M 16000 -W 01:00 \
+     -o out/cw_1b_%J.out -e out/cw_1b_%J.err \
+     bash scripts/job_1b.sh configs/experiments/cifar10_resnet18.yaml 42
+```
+
+**Gate 1b:** `gate_flagged_beats_naive` AND `gate_flagged_beats_lt_iqr`
+in `report_yeom.json`.
+
+Stage 1c after the gate (the big spend, ~32 GPU-h per config+seed):
+
+```bash
+bsub -J "cw_shadow[0-31]" -gpu "num=1:gmem=8000" -n 4 -M 16000 -W 02:00 \
+     -o out/cw_shadow.%J.%I.out -e out/cw_shadow.%J.%I.err \
+     bash scripts/job_shadow.sh configs/experiments/cifar10_resnet18.yaml 42
+
+# after the array (or with -w "ended(cw_shadow[0-31])"):
+bsub -n 4 -M 16000 -W 01:00 \
+     -o out/cw_1c_%J.out -e out/cw_1c_%J.err \
+     bash scripts/job_1c.sh configs/experiments/cifar10_resnet18.yaml 42
+```
+
+**Decision gate:** `report_lira.json` — `gate_flagged_beats_naive` and
+`gate_flagged_beats_lt_iqr`. Failure routes the paper to the
+data-quality / negative-result framing; Track B results are already
+banked either way.
+
+## 3. Text tier (parallel if the queue allows, else after vision gates)
+
+```bash
+# LSTM on IMDB — cheapest text verification of the whole path:
+bsub -gpu "num=1:gmem=8000" -n 4 -M 16000 -W 03:00 \
+     -o out/cw_1a_imdb_%J.out -e out/cw_1a_imdb_%J.err \
+     bash scripts/job_1a.sh configs/experiments/imdb_lstm.yaml 42
+```
+
+`med_bert.yaml` is **VERIFY-FIRST**: the bert+med path has never run
+end-to-end. Before submitting the array, run one manual epoch:
+
+```bash
+bsub -Is -gpu "num=1:gmem=16000" -n 4 -M 32000 -W 01:00 bash scripts/env.sh   # interactive
+# then edit med_bert.yaml epochs: 1, run --stage train, check the report,
+# restore epochs: 20, submit via job_1a.sh
+```
+
+## Cost summary
+
+| Submission | Jobs | GPU-h | Gate before |
+|---|---|---|---|
+| GPU sanity | 1 | ~0 | — |
+| Calibration | 1 | ~1 | — |
+| Track B (invert, subpop) | 2 | ~6 | — |
+| Track A 1a (4 configs × 3 seeds) | 12 | ~24 | Phase 0.5 |
+| Track A 1b | per config | <1 each | gate 1a |
+| Track A 1c | 32-array + agg | ~33 each | gate 1b |
+| Text tier 1a | 2 | ~6 | queue |
+
+## Do NOT submit yet (not ready)
+
+- `purchase-100` — dataset sourcing/licensing unverified.
+- RMIA — not implemented (mid-tier runs Yeom + LT-IQR comparisons).
+- Granite/GneissWeb LLM tier — Phase 2, after the vision gates speak.
+
+## Report -> paper mapping
+
+- `report_detect.json` → R1 unified baseline table
+- `report_exposure.json` → gate + §5 correlation figure
+- `report_yeom.json` / `report_lira.json` → R2 cohort lift table (C1–C3)
+- `calibration_*.json` → §3.4 calibration (replaces hyperparameter tuning)

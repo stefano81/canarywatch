@@ -1,5 +1,9 @@
 # Cluster (LSF) experiment cookbook
 
+**For the Monday 2026-12-21 submission session, follow
+[MONDAY.md](MONDAY.md)** — it is the authoritative runbook (tracks,
+gates, costs, do-not-submit list). This file documents the mechanics.
+
 Staged Phase-1 escalation per `missing-experiments-plan.md` §4 — cheapest
 kill signals first, a gate between every stage, no GPU spent past a failed
 gate.
@@ -20,9 +24,13 @@ gate.
 | Stage | Job | Resources | Gate (report JSON) |
 |---|---|---|---|
 | 1a train + exposure | `job_1a.sh` | 1 GPU, ~2 GPU-h | `report_exposure.json`: `gate_correlation_ge_threshold` |
-| 1b Yeom + cohorts | `job_1b.sh` | 1 GPU, <1 GPU-h | `report_yeom.json`: `gate_flagged_beats_naive` |
+| 1b Yeom + cohorts | `job_1b.sh` | 1 GPU, <1 GPU-h | `report_yeom.json`: `gate_flagged_beats_naive` + `gate_flagged_beats_lt_iqr` |
 | 1c shadows (array) | `job_shadow.sh` | 32×1 GPU, ~1 GPU-h each | — |
-| 1c LiRA aggregate | `job_1c.sh` | CPU | `report_lira.json`: `gate_flagged_beats_naive` (decision gate) |
+| 1c LiRA aggregate | `job_1c.sh` | CPU | `report_lira.json`: both gates (decision gate) |
+| Track B train + R1 table | `job_trackb.sh` | 1 GPU, ~2 GPU-h | — |
+| calibration (clean run) | `job_1a.sh` + `--stage calibrate` | 1 GPU, ~1 GPU-h | writes shared `calibration_*.json` |
+| R1 detection table | `--stage detect` | CPU | — |
+| GPU sanity | `smoke_gpu.sh` | seconds | `GPU SMOKE OK` |
 
 ## Submitting
 

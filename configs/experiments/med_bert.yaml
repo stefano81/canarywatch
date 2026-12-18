@@ -1,0 +1,36 @@
+# Sensitive-domain text tier: BERT on HealthCareMagic-100k (medical Q&A),
+# text canaries. VERIFY-FIRST: the bert+med path has not been exercised
+# end-to-end locally; run a 1-epoch manual test before submitting the
+# full array (see scripts/MONDAY.md).
+run:
+  epochs: 20
+  device: cuda
+  optimizer: adam
+  criterion: CrossEntropyLoss
+  learning_rate: 0.00001
+  seed: 42
+model:
+  type: bert
+  model_path: bert-base-uncased
+dataset:
+  type: med
+  outlier_number: 25          # 0.5% of 5000
+  samples_per_class: 1666
+  classes: 3
+  context_len: 100
+  batch_size: 32
+  shuffle: true
+detection:
+  techniques: []
+  metrics: [Loss, Step_time]
+identification:
+  techniques: []
+experiment:
+  name: med_bert
+  seeds: [42]
+  injection_seed: 1337
+  fpr_targets: [0.001, 0.01]
+  shadow_count: 16
+  shadow_fraction: 0.5
+  correlation_threshold: 0.3
+  eval_batch_size: 128

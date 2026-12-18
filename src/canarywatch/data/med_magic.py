@@ -21,9 +21,23 @@ class HealthCareMagicDataset(Dataset):
             self.indices = list(range(configs.dataset.samples_per_class * configs.dataset.classes))
             self.outputs = data["output"][: configs.dataset.samples_per_class * configs.dataset.classes]
         else:
-            self.indices = list(range(configs.dataset.samples_per_class))
-            self.inputs = data["input"][-configs.dataset.samples_per_class :]
-            self.outputs = data["output"][-configs.dataset.samples_per_class :]
+            # exact-duplicate questions between train and test leak members
+            # into the non-member pool and corrupt FPR calibration (plan 7.1)
+            train_inputs = {
+                q.strip() for q in data["input"][: configs.dataset.samples_per_class * configs.dataset.classes]
+            }
+            test_pairs = [
+                (i, o)
+                for i, o in zip(
+                    data["input"][-configs.dataset.samples_per_class :],
+                    data["output"][-configs.dataset.samples_per_class :],
+                    strict=False,
+                )
+                if i.strip() not in train_inputs
+            ]
+            self.inputs = [i for i, _o in test_pairs]
+            self.outputs = [o for _i, o in test_pairs]
+            self.indices = list(range(len(self.inputs)))
 
         random.shuffle(self.indices)
         self.tokenizer = AutoTokenizer.from_pretrained(configs.model.model_path)  # auth via HF_TOKEN env var

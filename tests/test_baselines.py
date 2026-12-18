@@ -11,13 +11,14 @@ from canarywatch.experiments.baselines import (
 )
 
 
-def _batch(idx, loss, margin, correct, prob):
+def _batch(idx, loss, margin, correct, prob, outlier=None):
     n = len(idx)
     return {
         "loss": [loss] * n,
         "margin": [margin] * n,
         "correct": [correct] * n,
         "prob": [prob] * n,
+        "outlier": outlier if outlier is not None else [False] * n,
     }
 
 
@@ -29,6 +30,10 @@ def _record(tmp_path, epochs):
             recording.log_metric("Indices", idx, step=e)
             for metric in ("loss", "margin", "correct", "prob"):
                 recording.log_metric(f"Sample_{metric}", vals[metric], step=e)
+            # batch-level records the detection stage reads
+            recording.log_metric("Loss", float(sum(vals["loss"]) / len(vals["loss"])), step=e)
+            recording.log_metric("Step_time", 0.5 + 0.01 * e, step=e)
+            recording.log_metric("Outlier", vals["outlier"], step=e)
     recording.end_run()
     return tmp_path / "run_0000" / "metrics.json"
 
@@ -36,12 +41,22 @@ def _record(tmp_path, epochs):
 def _metrics(tmp_path):
     # sample 1: declining loss (10, 7, 4) -> wide IQR, negative-then-positive margin
     # sample 0: flat loss 1.0, growing margin, one forgetting event
+    # sample 1 is the injected outlier (ground truth for the detector)
     return _record(
         tmp_path,
         [
-            [([0], _batch([0], 1.0, 2.0, 1, 0.90)), ([1], _batch([1], 10.0, -1.0, 0, 0.20))],
-            [([0], _batch([0], 1.0, 2.5, 1, 0.92)), ([1], _batch([1], 7.0, -0.5, 1, 0.40))],
-            [([0], _batch([0], 1.0, 3.0, 0, 0.80)), ([1], _batch([1], 4.0, 0.5, 1, 0.60))],
+            [
+                ([0], _batch([0], 1.0, 2.0, 1, 0.90)),
+                ([1], _batch([1], 10.0, -1.0, 0, 0.20, outlier=[True])),
+            ],
+            [
+                ([0], _batch([0], 1.0, 2.5, 1, 0.92)),
+                ([1], _batch([1], 7.0, -0.5, 1, 0.40, outlier=[True])),
+            ],
+            [
+                ([0], _batch([0], 1.0, 3.0, 0, 0.80)),
+                ([1], _batch([1], 4.0, 0.5, 1, 0.60, outlier=[True])),
+            ],
         ],
     )
 

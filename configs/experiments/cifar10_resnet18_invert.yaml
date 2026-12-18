@@ -1,0 +1,30 @@
+# Data-quality arm (Track B, framing-independent): legacy inversion
+# outliers (pixel-inverted + relabeled, first 200 samples) on full
+# CIFAR-10. Feeds the R1 detection-endpoint baseline table via
+# `canary-experiment --stage detect`.
+run:
+  epochs: 20
+  device: cuda
+  optimizer: adam
+  criterion: CrossEntropyLoss
+  learning_rate: 0.001
+  seed: 42
+model:
+  type: resnet18
+dataset:
+  type: cifar10
+  outlier_mode: invert
+  outlier_number: 200
+  classes: 10
+  batch_size: 32
+  shuffle: true
+detection:
+  techniques: []
+  metrics: [Loss, Step_time]
+identification:
+  techniques: []
+experiment:
+  name: cifar10_resnet18_invert
+  seeds: [42]
+  injection_seed: 1337
+  eval_batch_size: 512

@@ -31,6 +31,18 @@ from canarywatch.identification.common import get_sample_ground_truth
 WLF_ALPHA = 0.05
 
 
+def batch_flags(metrics_path, configs: RunConfig, alpha=WLF_ALPHA):
+    """WLF batch flags (1 = flagged) over the standardized detection-metric
+    matrix of a recorded run. Exposed for calibration on clean runs."""
+    with open(metrics_path) as f:
+        data = json.load(f)
+
+    comb = get_metrics_from_config(configs, data)
+    comb.columns = range(len(comb.columns))
+    comb = pd.DataFrame(preprocessing.StandardScaler().fit_transform(comb), columns=comb.columns)
+    return pd.Series(compute_wlf(comb.values, configs, alpha=alpha))
+
+
 def flagged_cohort(metrics_path, configs: RunConfig, thr=None, alpha=WLF_ALPHA):
     """Run batch detection + value-count identification on a recorded run.
 
@@ -41,11 +53,7 @@ def flagged_cohort(metrics_path, configs: RunConfig, thr=None, alpha=WLF_ALPHA):
     with open(metrics_path) as f:
         data = json.load(f)
 
-    comb = get_metrics_from_config(configs, data)
-    comb.columns = range(len(comb.columns))
-    comb = pd.DataFrame(preprocessing.StandardScaler().fit_transform(comb), columns=comb.columns)
-
-    outliers = pd.Series(compute_wlf(comb.values, configs, alpha=alpha))
+    outliers = batch_flags(metrics_path, configs, alpha=alpha)
     indices = get_filtered_metric_full(configs, data, "Indices").reset_index()
 
     counts: dict[int, int] = {}

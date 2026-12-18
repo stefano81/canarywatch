@@ -1,0 +1,34 @@
+# Local medium-scale validation (CPU, ~20 min on a laptop): big enough
+# for the exposure<->anomaly correlation to be a real number, unlike the
+# toy smoke. NOT a cluster submission — run before Monday to de-risk:
+#   uv run canary-experiment --stage train    --config configs/experiments/local_check.yaml
+#   uv run canary-experiment --stage exposure --config configs/experiments/local_check.yaml
+run:
+  epochs: 10
+  device: cpu
+  optimizer: adam
+  criterion: CrossEntropyLoss
+  learning_rate: 0.001
+  seed: 42
+model:
+  type: resnet18
+dataset:
+  type: cifar10
+  outlier_mode: canary
+  canary_count: 100
+  classes: 10
+  max_samples: 10000
+  batch_size: 64
+  shuffle: true
+detection:
+  techniques: []
+  metrics: [Loss, Step_time]
+identification:
+  techniques: []
+experiment:
+  name: local_check
+  seeds: [42]
+  injection_seed: 1337
+  fpr_targets: [0.01, 0.05]
+  correlation_threshold: 0.2
+  eval_batch_size: 256

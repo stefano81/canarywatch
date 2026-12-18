@@ -1,0 +1,31 @@
+# E3 calibration run: CLEAN CIFAR-10 (no outliers), same model/epochs as
+# the pilots. `--stage train` then `--stage calibrate` sweeps WLF alphas,
+# derives the binomial identification threshold, and writes a shared
+# calibration_cifar10_resnet18.json that every cifar10/resnet18 pilot
+# picks up automatically.
+run:
+  epochs: 20
+  device: cuda
+  optimizer: adam
+  criterion: CrossEntropyLoss
+  learning_rate: 0.001
+  seed: 42
+model:
+  type: resnet18
+dataset:
+  type: cifar10
+  outlier_mode: none
+  classes: 10
+  batch_size: 32
+  shuffle: true
+detection:
+  techniques: []
+  metrics: [Loss, Step_time]
+identification:
+  techniques: []
+experiment:
+  name: calibrate_cifar10_resnet18
+  seeds: [42]
+  injection_seed: 1337
+  calibration_alphas: [0.01, 0.02, 0.05, 0.1]
+  calibration_target_fpr: 0.001

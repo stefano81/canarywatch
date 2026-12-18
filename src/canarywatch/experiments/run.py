@@ -39,7 +39,9 @@ from canarywatch.experiments.attacks import (
     shadow_member_mask,
 )
 from canarywatch.experiments.baselines import lt_iqr_cohort
+from canarywatch.experiments.calibration import calibrate, calibration_path, save_calibration
 from canarywatch.experiments.cohorts import cohort_tpr_table, flagged_cohort, naive_loss_cohort
+from canarywatch.experiments.detection_eval import detection_report
 from canarywatch.experiments.shadows import train_shadow
 from canarywatch.getters import get_criterion, get_dataset, get_model
 from canarywatch.paths import CACHE_PATH
@@ -148,11 +150,24 @@ def _member_and_test_losses(configs: RunConfig, device):
     return train, test, len(train_ds), len(test_ds)
 
 
+def _flag_thr(configs: RunConfig) -> int | None:
+    """Identification threshold: config override > shared calibration
+    file > epochs//3 fallback (inside flagged_cohort)."""
+    if configs.experiment.flag_thr is not None:
+        return configs.experiment.flag_thr
+    path = Path(calibration_path(configs, CACHE_PATH))
+    if path.exists():
+        thr = json.loads(path.read_text()).get("recommended_flag_thr")
+        if thr is not None:
+            return int(thr)
+    return None
+
+
 def stage_exposure(configs: RunConfig) -> None:
     device = configs.run.device
     train_losses, test_losses, n_members, _n_test = _member_and_test_losses(configs, device)
 
-    flagged, anomaly, sample_gt = flagged_cohort(_metrics_path(configs), configs)
+    flagged, anomaly, sample_gt = flagged_cohort(_metrics_path(configs), configs, thr=_flag_thr(configs))
     canary_indices = [i for i, g in enumerate(sample_gt) if g]
 
     exposure = canary_exposure(train_losses[canary_indices], test_losses)
@@ -199,7 +214,7 @@ def stage_yeom(configs: RunConfig) -> None:
     device = configs.run.device
     train_losses, test_losses, _n_members, _n_test = _member_and_test_losses(configs, device)
 
-    flagged, _anomaly, sample_gt = flagged_cohort(_metrics_path(configs), configs)
+    flagged, _anomaly, sample_gt = flagged_cohort(_metrics_path(configs), configs, thr=_flag_thr(configs))
     cohorts, k = _cohorts(configs, train_losses, sample_gt, flagged)
 
     fpr_targets = configs.experiment.fpr_targets
@@ -268,7 +283,7 @@ def stage_lira(configs: RunConfig) -> None:
     scores = lira_scores(train_losses, shadow_train, member_mask)
     valid = ~np.isnan(scores)
 
-    flagged, _anomaly, sample_gt = flagged_cohort(_metrics_path(configs), configs)
+    flagged, _anomaly, sample_gt = flagged_cohort(_metrics_path(configs), configs, thr=_flag_thr(configs))
     cohorts, k = _cohorts(configs, scores, sample_gt, flagged)
 
     fpr_targets = configs.experiment.fpr_targets
@@ -294,10 +309,31 @@ def stage_lira(configs: RunConfig) -> None:
     _write_report(configs, "lira", payload)
 
 
+def stage_calibrate(configs: RunConfig) -> None:
+    """E3: calibrate alpha/THR on this (clean, outlier_mode=none) run and
+    write the shared calibration_<dataset>_<model>.json that the pilot
+    stages of the same dataset/model pair pick up automatically."""
+    payload = calibrate(_metrics_path(configs), configs)
+    path = save_calibration(configs, CACHE_PATH, payload)
+    _write_report(configs, "calibrate", payload)
+    print(f"=== calibrate: shared calibration -> {path}")
+
+
+def stage_detect(configs: RunConfig) -> None:
+    """R1 detection-endpoint table: average precision and precision@k of
+    every method against the injected-outlier ground truth."""
+    train_ds = get_dataset(configs, split="train")  # raw features for Isolation Forest
+    payload = detection_report(_metrics_path(configs), configs, dataset=train_ds)
+    payload["stage"] = "r1_detection"
+    _write_report(configs, "detect", payload)
+
+
 def cli():
     load_dotenv()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", choices=["train", "exposure", "yeom", "shadow", "lira"], required=True)
+    parser.add_argument(
+        "--stage", choices=["train", "exposure", "yeom", "shadow", "lira", "calibrate", "detect"], required=True
+    )
     parser.add_argument("--config", default="configs/experiments/cifar10_resnet18.yaml")
     parser.add_argument("--seed", type=int, default=None, help="override run.seed")
     parser.add_argument("--index", type=int, default=None, help="shadow index (stage shadow; LSB_JOBINDEX)")
@@ -318,6 +354,10 @@ def cli():
             stage_shadow(configs, args.index if args.index is not None else _maybe_jobindex())
         case "lira":
             stage_lira(configs)
+        case "calibrate":
+            stage_calibrate(configs)
+        case "detect":
+            stage_detect(configs)
 
 
 def _maybe_jobindex() -> int | None:

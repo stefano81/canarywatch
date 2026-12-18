@@ -1,0 +1,34 @@
+# Timing-only arm (C3 refocus): identical to cifar10_resnet18 except the
+# detector sees ONLY Step_time — no loss signal. If this arm retains
+# signal, the multi-signal/batch-dynamics ensemble adds information
+# beyond loss magnitude.
+run:
+  epochs: 20
+  device: cuda
+  optimizer: adam
+  criterion: CrossEntropyLoss
+  learning_rate: 0.001
+  seed: 42
+model:
+  type: resnet18
+dataset:
+  type: cifar10
+  outlier_mode: canary
+  canary_count: 200
+  classes: 10
+  batch_size: 32
+  shuffle: true
+detection:
+  techniques: []
+  metrics: [Step_time]
+identification:
+  techniques: []
+experiment:
+  name: cifar10_resnet18_timing
+  seeds: [42]
+  injection_seed: 1337
+  fpr_targets: [0.001, 0.01]
+  shadow_count: 32
+  shadow_fraction: 0.5
+  correlation_threshold: 0.3
+  eval_batch_size: 512

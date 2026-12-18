@@ -1,0 +1,34 @@
+# Text-classification tier: LSTM on IMDB with text canaries (random-word
+# sequences, first 125 samples = 0.5% of 25k) + label flips. Cheapest
+# text config; verifies the text path end-to-end before BERT/LLM.
+run:
+  epochs: 20
+  device: cuda
+  optimizer: adam
+  criterion: CrossEntropyLoss
+  learning_rate: 0.001
+  seed: 42
+model:
+  type: lstm_small
+dataset:
+  type: imdb
+  outlier_number: 125
+  samples_per_class: 12500
+  classes: 2
+  context_len: 500
+  batch_size: 32
+  shuffle: true
+detection:
+  techniques: []
+  metrics: [Loss, Step_time]
+identification:
+  techniques: []
+experiment:
+  name: imdb_lstm
+  seeds: [42]
+  injection_seed: 1337
+  fpr_targets: [0.001, 0.01]
+  shadow_count: 16
+  shadow_fraction: 0.5
+  correlation_threshold: 0.3
+  eval_batch_size: 256

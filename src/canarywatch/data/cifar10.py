@@ -1,17 +1,20 @@
-"""Full CIFAR-10 wrapper with canary or inversion outlier injection.
+"""Full CIFAR-10 wrapper with canary, subpopulation or inversion injection.
 
-Canaries are the security-framing outlier type (experiment plan E2): each
-canary is a uniform-random pixel image with a random label, appended at
-the END of the training set. They are drawn from a dedicated
-``torch.Generator`` seeded by the injection seed, which is independent of
-the training seed, so cohorts are identical across seeds (E6).
+Outlier modes (experiment plan E2):
 
-Modes:
-- ``canary``: append ``canary_count`` random-pixel canaries (security arm);
+- ``canary``: uniform-random pixel images with random labels, appended at
+  the END of the training set (the security arm). Drawn from a dedicated
+  ``torch.Generator`` seeded by the injection seed, which is independent
+  of the training seed so cohorts are identical across seeds (E6).
+- ``subpop``: real images from a held-out CIFAR-100 class with random
+  labels — a natural-subpopulation shift that stays in-distribution for
+  pixels but not semantics (the ``kulynych2019disparate`` setup).
 - ``invert``: pixel-invert + relabel the first ``outlier_number`` samples
-  (legacy behaviour, data-quality arm);
+  (legacy behaviour, the pronounced data-quality arm).
 - ``none``: clean set (calibration / non-member evaluation).
 """
+
+import random
 
 import torch
 import torch.nn.functional as F
@@ -26,6 +29,8 @@ class CIFAR10DatasetWrapper(Dataset):
         outlier_mode="none",
         outlier_number=10,
         canary_count=200,
+        subpop_source=None,
+        subpop_count=100,
         max_samples=None,
         seed=1337,
     ):
@@ -44,11 +49,23 @@ class CIFAR10DatasetWrapper(Dataset):
 
         if outlier_mode == "canary":
             generator = torch.Generator().manual_seed(int(seed))
+            channels, height, width = self.X[0].shape  # match transformed size
             for _ in range(canary_count):
-                canary = torch.randint(0, 256, (3, 32, 32), generator=generator, dtype=torch.uint8)
+                canary = torch.randint(0, 256, (channels, height, width), generator=generator, dtype=torch.uint8)
                 label = int(torch.randint(0, classes, (1,), generator=generator))
                 self.canary_indices.append(len(self.X))
                 self.X.append(canary)
+                self.y.append(label)
+            self.is_outlier = [i >= n_clean for i in range(len(self.X))]
+        elif outlier_mode == "subpop":
+            if not subpop_source:
+                raise ValueError("subpop mode requires subpop_source images")
+            rng = random.Random(int(seed))
+            take = min(subpop_count, len(subpop_source))
+            for img in rng.sample(list(subpop_source), take):
+                label = rng.randrange(classes)
+                self.canary_indices.append(len(self.X))
+                self.X.append(img)
                 self.y.append(label)
             self.is_outlier = [i >= n_clean for i in range(len(self.X))]
         elif outlier_mode == "invert":

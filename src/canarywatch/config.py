@@ -28,6 +28,8 @@ class DatasetConfigs:
         self.outlier_percentage = get_attr_or(d["dataset"], "outlier_percentage", None)
         self.outlier_mode = get_attr_or(d["dataset"], "outlier_mode", "invert")
         self.canary_count = get_attr_or(d["dataset"], "canary_count", 200)
+        self.subpop_count = get_attr_or(d["dataset"], "subpop_count", 100)
+        self.subpop_class = get_attr_or(d["dataset"], "subpop_class", 0)
         self.max_samples = get_attr_or(d["dataset"], "max_samples", None)
         self.batch_size = get_attr_or(d["dataset"], "batch_size", 32)
         self.context_len = get_attr_or(d["dataset"], "context_len", 500)
@@ -74,6 +76,11 @@ class ExperimentConfig:
         self.naive_cohort_k = get_attr_or(d["experiment"], "naive_cohort_k", None)
         self.correlation_threshold = get_attr_or(d["experiment"], "correlation_threshold", 0.3)
         self.eval_batch_size = get_attr_or(d["experiment"], "eval_batch_size", 512)
+        # identification threshold: None -> epochs//3 fallback, or the
+        # value computed by the calibrate stage (calibration_*.json)
+        self.flag_thr = get_attr_or(d["experiment"], "flag_thr", None)
+        self.calibration_alphas = get_attr_or(d["experiment"], "calibration_alphas", [0.01, 0.02, 0.05, 0.1])
+        self.calibration_target_fpr = get_attr_or(d["experiment"], "calibration_target_fpr", 0.001)
 
 
 class RunConfig:

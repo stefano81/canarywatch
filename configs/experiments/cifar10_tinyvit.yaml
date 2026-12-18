@@ -1,0 +1,32 @@
+# Vision tier, largest model: TinyViT-21M on full CIFAR-10 (224x224 resize),
+# canary injection. Tests whether the technique scales with model size.
+run:
+  epochs: 20
+  device: cuda
+  optimizer: adam
+  criterion: CrossEntropyLoss
+  learning_rate: 0.001
+  seed: 42
+model:
+  type: tinyvit
+dataset:
+  type: cifar10
+  outlier_mode: canary
+  canary_count: 200
+  classes: 10
+  batch_size: 64
+  shuffle: true
+detection:
+  techniques: []
+  metrics: [Loss, Step_time]
+identification:
+  techniques: []
+experiment:
+  name: cifar10_tinyvit
+  seeds: [42]
+  injection_seed: 1337
+  fpr_targets: [0.001, 0.01]
+  shadow_count: 32
+  shadow_fraction: 0.5
+  correlation_threshold: 0.3
+  eval_batch_size: 256

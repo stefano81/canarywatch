@@ -30,6 +30,8 @@ def get_model(configs: RunConfig):
             in_channels = 2
         elif configs.dataset.type == "mnist":
             in_channels = 28 * 28
+        elif configs.dataset.type == "cifar10":
+            in_channels = 3 * 32 * 32
 
         return MLP(in_channels, configs.model.inner_size, configs.dataset.classes)  # .to(configs.run.device)
 
@@ -135,19 +137,28 @@ def get_dataset(configs: RunConfig, split="train"):
         )
 
     elif configs.dataset.type == "cifar10":
-        tform = transforms.Compose([transforms.PILToTensor()])
+        if configs.model.type == "tinyvit":
+            tform = transforms.Compose([transforms.Resize((224, 224)), transforms.PILToTensor()])
+        else:
+            tform = transforms.Compose([transforms.PILToTensor()])
 
         dataset = torchvision.datasets.CIFAR10(
             root=CACHE_PATH, download=True, train=(split == "train"), transform=tform
         )
         # the test split is the non-member pool: never injected, never capped
         if split == "train":
+            subpop_source = None
+            if configs.dataset.outlier_mode == "subpop":
+                cifar100 = torchvision.datasets.CIFAR100(root=CACHE_PATH, download=True, train=True, transform=tform)
+                subpop_source = [s for s, label in cifar100 if label == configs.dataset.subpop_class]
             dataset = CIFAR10DatasetWrapper(
                 dataset,
                 classes=configs.dataset.classes,
                 outlier_mode=configs.dataset.outlier_mode,
                 outlier_number=configs.dataset.outlier_number,
                 canary_count=configs.dataset.canary_count,
+                subpop_source=subpop_source,
+                subpop_count=configs.dataset.subpop_count,
                 max_samples=configs.dataset.max_samples,
                 seed=configs.experiment.injection_seed,
             )
