@@ -26,6 +26,8 @@ def train_model(configs: RunConfig, model, criterion, optimizer, train_loader):
             X_batch, y_batch = X_batch.to(configs.run.device), y_batch.to(configs.run.device)
 
             outputs = model(X_batch)
+            if isinstance(outputs, tuple):
+                outputs = outputs[0]  # most models return (logits, None)
 
             loss = criterion(outputs, y_batch)
 
@@ -57,6 +59,8 @@ def test_model(configs: RunConfig, model, criterion, test_loader):
     for _, _, X_batch, y_batch in tqdm(test_loader):
         X_batch, y_batch = X_batch.to(configs.run.device), y_batch.to(configs.run.device)
         outputs = model(X_batch)
+        if isinstance(outputs, tuple):
+            outputs = outputs[0]
         loss = criterion(outputs, y_batch)
         acc_criterion += loss.item()
 
