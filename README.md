@@ -92,6 +92,26 @@ uv run pytest        # unit tests
 uv run ruff check .  # lint
 ```
 
+## 🔬 Experiments (security validation)
+
+The staged Phase-1 evaluation of the core claim — that flagged samples are
+membership-inference-vulnerable — lives in
+[`canarywatch.experiments`](src/canarywatch/experiments/) with LSF job
+scripts under `scripts/` (see [scripts/README.md](scripts/README.md) for
+the cluster cookbook):
+
+```bash
+bash scripts/smoke.sh                                   # end-to-end plumbing check (CPU)
+bash scripts/stage_pilot.sh print configs/experiments/cifar10_resnet18.yaml  # the staged plan
+uv run canary-experiment --stage train --config configs/experiments/cifar10_resnet18.yaml
+```
+
+Stages: `train` → `exposure` (1a: canary-exposure correlation, kill
+signal) → `yeom` (1b: loss attack + naive-cohort C3 gate) → `shadow` ×N
+(LSF array) → `lira` (1c: offline LiRA + decision gate). Each stage
+writes a kill/go `report_<stage>.json` under
+`$OUTLIERS_CACHE_PATH/experiments/`.
+
 ## 🗂 Structure
 
 ```

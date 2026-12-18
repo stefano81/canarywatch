@@ -26,6 +26,9 @@ class DatasetConfigs:
         self.outlier_range = get_attr_or(d["dataset"], "outlier_range", 0.05)
         self.outlier_distance = get_attr_or(d["dataset"], "outlier_distance", 0.01)
         self.outlier_percentage = get_attr_or(d["dataset"], "outlier_percentage", None)
+        self.outlier_mode = get_attr_or(d["dataset"], "outlier_mode", "invert")
+        self.canary_count = get_attr_or(d["dataset"], "canary_count", 200)
+        self.max_samples = get_attr_or(d["dataset"], "max_samples", None)
         self.batch_size = get_attr_or(d["dataset"], "batch_size", 32)
         self.context_len = get_attr_or(d["dataset"], "context_len", 500)
 
@@ -58,6 +61,21 @@ class IdentificationConfig:
         self.metrics = get_attr_or(d["identification"], "metrics", ["Loss"])
 
 
+class ExperimentConfig:
+    def __init__(self, d):
+        self.name = get_attr_or(d["experiment"], "name", "experiment")
+        self.seeds = get_attr_or(d["experiment"], "seeds", [42])
+        # injection seed is independent of the training seed so that cohorts
+        # are identical across seeds (E6 requirement)
+        self.injection_seed = get_attr_or(d["experiment"], "injection_seed", 1337)
+        self.fpr_targets = get_attr_or(d["experiment"], "fpr_targets", [0.001, 0.01])
+        self.shadow_count = get_attr_or(d["experiment"], "shadow_count", 32)
+        self.shadow_fraction = get_attr_or(d["experiment"], "shadow_fraction", 0.5)
+        self.naive_cohort_k = get_attr_or(d["experiment"], "naive_cohort_k", None)
+        self.correlation_threshold = get_attr_or(d["experiment"], "correlation_threshold", 0.3)
+        self.eval_batch_size = get_attr_or(d["experiment"], "eval_batch_size", 512)
+
+
 class RunConfig:
     def __init__(self, path):
 
@@ -65,7 +83,7 @@ class RunConfig:
             d = yaml.safe_load(file)
 
         # every section is optional: missing sections fall back to defaults
-        for section in ("model", "dataset", "run", "detection", "identification"):
+        for section in ("model", "dataset", "run", "detection", "identification", "experiment"):
             d.setdefault(section, {})
 
         self.model = ModelConfigs(d)
@@ -73,6 +91,7 @@ class RunConfig:
         self.run = RunHelpersConfig(d)
         self.detection = DetectionConfig(d)
         self.identification = IdentificationConfig(d)
+        self.experiment = ExperimentConfig(d)
 
 
 def get_outlier_percentage(configs: RunConfig):

@@ -1,0 +1,36 @@
+# Phase-1 pilot: real CIFAR-10 (full 50k/10k), canary injection, ResNet18.
+# Cohort sizing per missing-experiments-plan.md §7.2: 200 canaries = 0.4%
+# of 50k (>= 100 flagged samples for a usable TPR estimate); the full 10k
+# test split is the non-member pool (FPR at 0.1% measurable).
+run:
+  epochs: 20
+  device: cuda
+  optimizer: adam
+  criterion: CrossEntropyLoss
+  learning_rate: 0.001
+  seed: 42
+model:
+  type: resnet18
+dataset:
+  type: cifar10
+  outlier_mode: canary
+  canary_count: 200
+  classes: 10
+  batch_size: 32
+  shuffle: true
+# detection/identification sweeps are off: the experiment runner does its
+# own batch detection + value-count identification (canarywatch.cohorts)
+detection:
+  techniques: []
+  metrics: [Loss, Step_time]
+identification:
+  techniques: []
+experiment:
+  name: cifar10_resnet18
+  seeds: [42]
+  injection_seed: 1337      # independent of run seed: identical cohorts across seeds
+  fpr_targets: [0.001, 0.01]
+  shadow_count: 32
+  shadow_fraction: 0.5
+  correlation_threshold: 0.3
+  eval_batch_size: 512

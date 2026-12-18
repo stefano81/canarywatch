@@ -1,0 +1,310 @@
+"""Stage-based experiment runner (LSF-friendly).
+
+Stages follow the refocused experiment plan (missing-experiments-plan.md §4):
+
+- ``train``    — train the target model on the outlier-injected set
+                 (run logs + checkpoint, same as ``canary-train``)
+- ``exposure`` — stage 1a: per-canary exposure and the
+                 anomaly-score <-> exposure correlation (kill signal)
+- ``yeom``     — stage 1b: loss-threshold attack + cohort lift table
+                 (flagged vs naive per-sample-loss cohort, C3)
+- ``shadow``   — stage 1c: train shadow ``--index`` and store its
+                 per-sample losses (submit as an LSF job array)
+- ``lira``     — stage 1c: offline LiRA scores + cohort lift table
+
+Every stage writes JSON artefacts (and a kill/go ``report_<stage>.json``)
+under ``$OUTLIERS_CACHE_PATH/experiments/<name>_seed<seed>/``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+import torch
+from dotenv import load_dotenv
+from scipy import stats
+from torch.utils.data import DataLoader
+
+from canarywatch.config import RunConfig
+from canarywatch.experiments.attacks import (
+    canary_exposure,
+    lira_scores,
+    per_sample_losses,
+    roc_auc,
+    shadow_member_mask,
+)
+from canarywatch.experiments.cohorts import cohort_tpr_table, flagged_cohort, naive_loss_cohort
+from canarywatch.experiments.shadows import train_shadow
+from canarywatch.getters import get_criterion, get_dataset, get_model
+from canarywatch.paths import CACHE_PATH
+
+
+def _exp_dir(configs: RunConfig) -> Path:
+    d = Path(CACHE_PATH) / "experiments" / f"{configs.experiment.name}_seed{configs.run.seed}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _metrics_path(configs: RunConfig) -> Path:
+    manifest = json.loads((_exp_dir(configs) / "manifest.json").read_text())
+    run_id = manifest["run_id"]
+    return Path(CACHE_PATH) / "prov" / f"run_{run_id:04d}" / "metrics.json"
+
+
+def _latest_run_id() -> int:
+    prov = Path(CACHE_PATH) / "prov"
+    return len([d for d in os.listdir(prov) if d.startswith("run_")]) - 1
+
+
+def _load_target(configs: RunConfig, device):
+    manifest = json.loads((_exp_dir(configs) / "manifest.json").read_text())
+    model = get_model(configs)
+    model.load_state_dict(torch.load(manifest["ckpt_path"], map_location=device))
+    return model.to(device).eval()
+
+
+def _eval_loaders(configs: RunConfig):
+    bs = configs.experiment.eval_batch_size
+    train_ds = get_dataset(configs, split="train")
+    test_ds = get_dataset(configs, split="test")
+    train_loader = DataLoader(train_ds, batch_size=bs, shuffle=False)
+    test_loader = DataLoader(test_ds, batch_size=bs, shuffle=False)
+    return train_ds, test_ds, train_loader, test_loader
+
+
+def _scatter(indices, values, n) -> np.ndarray:
+    arr = np.full(n, np.nan)
+    arr[np.asarray(indices, dtype=int)] = values
+    return arr
+
+
+def _json_safe(obj):
+    """Non-finite floats (NaN, +-inf) become None so reports are valid JSON."""
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, float) and not np.isfinite(obj):
+        return None
+    return obj
+
+
+def _write_report(configs: RunConfig, stage: str, payload: dict) -> None:
+    payload = _json_safe(payload)
+    path = _exp_dir(configs) / f"report_{stage}.json"
+    path.write_text(json.dumps(payload, indent=2))
+    print(json.dumps(payload, indent=2))
+    print(f"=== {stage} report -> {path}")
+
+
+def stage_train(configs: RunConfig, config_path: str | None = None) -> None:
+    from canarywatch.training import routine
+
+    routine.main(configs, config_path=config_path)
+
+    ckpt = (
+        Path(CACHE_PATH)
+        / "models"
+        / f"{configs.model.type}_{configs.dataset.type}_seed{configs.run.seed}_shuffle{configs.dataset.shuffle}.pth"
+    )
+    manifest = {"run_id": _latest_run_id(), "ckpt_path": str(ckpt), "seed": configs.run.seed}
+    (_exp_dir(configs) / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    print(f"=== train: manifest -> {_exp_dir(configs) / 'manifest.json'}")
+
+
+def _member_and_test_losses(configs: RunConfig, device):
+    """Per-sample losses of the target model over members (train set,
+    canaries included) and non-members (full test split)."""
+    exp = _exp_dir(configs)
+    losses_path = exp / "losses.npz"
+    if losses_path.exists():
+        data = np.load(losses_path)
+        return data["train_losses"], data["test_losses"], int(data["n_members"]), int(data["n_test"])
+
+    model = _load_target(configs, device)
+    criterion_ps = get_criterion(configs, reduction="none")
+    train_ds, test_ds, train_loader, test_loader = _eval_loaders(configs)
+
+    train_losses, train_idx = per_sample_losses(model, train_loader, criterion_ps, device)
+    test_losses, test_idx = per_sample_losses(model, test_loader, criterion_ps, device)
+
+    train = _scatter(train_idx, train_losses, len(train_ds))
+    test = _scatter(test_idx, test_losses, len(test_ds))
+    np.savez(losses_path, train_losses=train, test_losses=test, n_members=len(train_ds), n_test=len(test_ds))
+    return train, test, len(train_ds), len(test_ds)
+
+
+def stage_exposure(configs: RunConfig) -> None:
+    device = configs.run.device
+    train_losses, test_losses, n_members, _n_test = _member_and_test_losses(configs, device)
+
+    flagged, anomaly, sample_gt = flagged_cohort(_metrics_path(configs), configs)
+    canary_indices = [i for i, g in enumerate(sample_gt) if g]
+
+    exposure = canary_exposure(train_losses[canary_indices], test_losses)
+    canary_anomaly = anomaly[canary_indices]
+
+    rho, pval = stats.spearmanr(canary_anomaly, exposure)
+    threshold = configs.experiment.correlation_threshold
+    payload = {
+        "stage": "1a_exposure",
+        "n_canaries": len(canary_indices),
+        "n_flagged": len(flagged),
+        "spearman_rho_anomaly_vs_exposure": float(rho),
+        "p_value": float(pval),
+        "mean_canary_exposure": float(np.mean(exposure)),
+        "gate_correlation_ge_threshold": bool(abs(rho) >= threshold),
+        "correlation_threshold": threshold,
+        "note": "kill signal: no anomaly<->exposure correlation means the "
+        "flagged<->vulnerable link does not hold; stop before stage 1b/1c",
+    }
+    _write_report(configs, "exposure", payload)
+
+
+def _cohorts(configs: RunConfig, scores: np.ndarray, sample_gt, flagged, k_override=None):
+    canary_indices = [i for i, g in enumerate(sample_gt) if g]
+    k = k_override or configs.experiment.naive_cohort_k or len(flagged)
+    naive, _final = naive_loss_cohort(_metrics_path(configs), k)
+    flagged_set = set(flagged)
+    unflagged = [i for i in range(len(sample_gt)) if i not in flagged_set]
+    return {
+        "flagged": flagged,
+        "naive_loss_topk": naive,
+        "canaries": canary_indices,
+        "unflagged_members": unflagged,
+    }, k
+
+
+def stage_yeom(configs: RunConfig) -> None:
+    device = configs.run.device
+    train_losses, test_losses, _n_members, _n_test = _member_and_test_losses(configs, device)
+
+    flagged, _anomaly, sample_gt = flagged_cohort(_metrics_path(configs), configs)
+    cohorts, k = _cohorts(configs, train_losses, sample_gt, flagged)
+
+    fpr_targets = configs.experiment.fpr_targets
+    table = cohort_tpr_table(cohorts, train_losses, test_losses, fpr_targets)
+    auc = roc_auc(train_losses, test_losses)
+    lowest = min(fpr_targets)
+
+    payload = {
+        "stage": "1b_yeom",
+        "attack": "per-sample loss (Yeom et al. 2018)",
+        "global_auc": auc,
+        "naive_cohort_k": k,
+        "cohorts": table,
+        "gate_flagged_beats_naive": bool(
+            table["flagged"][f"tpr@{lowest:g}"] >= table["naive_loss_topk"][f"tpr@{lowest:g}"]
+        ),
+        "note": "C3 gate: the flagged cohort must match or beat the naive "
+        "per-sample-loss cohort at the lowest FPR, otherwise the detector "
+        "adds nothing beyond loss magnitude",
+    }
+    _write_report(configs, "yeom", payload)
+
+
+def stage_shadow(configs: RunConfig, index: int) -> None:
+    if index is None:
+        raise SystemExit("--stage shadow requires --index (LSB_JOBINDEX)")
+    device = configs.run.device
+
+    train_ds, _test_ds, train_loader, test_loader = _eval_loaders(configs)
+    mask = shadow_member_mask(
+        len(train_ds), configs.experiment.shadow_count, configs.experiment.shadow_fraction, configs.run.seed
+    )
+    member_indices = np.where(mask[index])[0]
+
+    model = train_shadow(configs, index, member_indices, train_ds, device)
+    criterion_ps = get_criterion(configs, reduction="none")
+
+    train_losses, _ = per_sample_losses(model, train_loader, criterion_ps, device)
+    test_losses, _ = per_sample_losses(model, test_loader, criterion_ps, device)
+
+    path = _exp_dir(configs) / f"shadow_{index:04d}.npz"
+    np.savez(path, train_losses=train_losses, test_losses=test_losses, member_row=mask[index])
+    print(f"=== shadow {index}: {len(member_indices)} members -> {path}")
+
+
+def stage_lira(configs: RunConfig) -> None:
+    exp = _exp_dir(configs)
+    shadow_files = sorted(exp.glob("shadow_*.npz"))
+    if len(shadow_files) < 2:
+        raise SystemExit(f"need at least 2 shadow files in {exp}, found {len(shadow_files)}")
+
+    device = configs.run.device
+    train_losses, test_losses, _n_members, _n_test = _member_and_test_losses(configs, device)
+
+    shadow_train = np.stack([np.load(f)["train_losses"] for f in shadow_files])
+    member_mask = np.stack([np.load(f)["member_row"] for f in shadow_files])
+    # test samples are OUT for every shadow: their LiRA scores form the
+    # non-member score distribution
+    shadow_test = np.stack([np.load(f)["test_losses"] for f in shadow_files])
+    test_mask = np.zeros(shadow_test.shape, dtype=bool)
+    neg_scores = lira_scores(test_losses, shadow_test, test_mask)
+    neg_scores = neg_scores[~np.isnan(neg_scores)]
+
+    scores = lira_scores(train_losses, shadow_train, member_mask)
+    valid = ~np.isnan(scores)
+
+    flagged, _anomaly, sample_gt = flagged_cohort(_metrics_path(configs), configs)
+    cohorts, k = _cohorts(configs, scores, sample_gt, flagged)
+
+    fpr_targets = configs.experiment.fpr_targets
+    table = cohort_tpr_table(cohorts, np.where(valid, scores, -np.inf), neg_scores, fpr_targets)
+    auc = roc_auc(scores[valid], neg_scores)
+    lowest = min(fpr_targets)
+
+    payload = {
+        "stage": "1c_lira",
+        "attack": "offline LiRA (Carlini et al. 2022)",
+        "n_shadows": len(shadow_files),
+        "global_auc": auc,
+        "naive_cohort_k": k,
+        "cohorts": table,
+        "gate_flagged_beats_naive": bool(
+            table["flagged"][f"tpr@{lowest:g}"] >= table["naive_loss_topk"][f"tpr@{lowest:g}"]
+        ),
+        "note": "decision gate (plan §4): flagged-cohort lift must be "
+        "significant AND match or beat the naive cohort, else rescope to "
+        "the data-quality / negative-result framing",
+    }
+    _write_report(configs, "lira", payload)
+
+
+def cli():
+    load_dotenv()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage", choices=["train", "exposure", "yeom", "shadow", "lira"], required=True)
+    parser.add_argument("--config", default="configs/experiments/cifar10_resnet18.yaml")
+    parser.add_argument("--seed", type=int, default=None, help="override run.seed")
+    parser.add_argument("--index", type=int, default=None, help="shadow index (stage shadow; LSB_JOBINDEX)")
+    args = parser.parse_args()
+
+    configs = RunConfig(args.config)
+    if args.seed is not None:
+        configs.run.seed = args.seed
+
+    match args.stage:
+        case "train":
+            stage_train(configs, config_path=args.config)
+        case "exposure":
+            stage_exposure(configs)
+        case "yeom":
+            stage_yeom(configs)
+        case "shadow":
+            stage_shadow(configs, args.index if args.index is not None else _maybe_jobindex())
+        case "lira":
+            stage_lira(configs)
+
+
+def _maybe_jobindex() -> int | None:
+    value = os.environ.get("LSB_JOBINDEX")
+    return int(value) if value not in (None, "") else None
+
+
+if __name__ == "__main__":
+    cli()

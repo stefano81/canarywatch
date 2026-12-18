@@ -43,6 +43,7 @@ canary-train = "canarywatch.training.routine:cli"
 canary-train-lightning = "canarywatch.training.lightning_routine:cli"
 canary-train-deepspeed = "canarywatch.training.torch_routine:cli"
 canary-evaluate = "canarywatch.evaluation.check_metrics:cli"
+canary-experiment = "canarywatch.experiments.run:cli"
 
 [build-system]
 requires = ["hatchling"]

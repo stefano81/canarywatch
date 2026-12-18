@@ -1,0 +1,33 @@
+# End-to-end smoke run: tiny, CPU-capable, all stages in minutes.
+#   bash scripts/smoke.sh
+run:
+  epochs: 2
+  device: cpu
+  optimizer: adam
+  criterion: CrossEntropyLoss
+  learning_rate: 0.001
+  seed: 42
+model:
+  type: resnet18
+dataset:
+  type: cifar10
+  outlier_mode: canary
+  canary_count: 20
+  classes: 10
+  max_samples: 500
+  batch_size: 64
+  shuffle: true
+detection:
+  techniques: []
+  metrics: [Loss, Step_time]
+identification:
+  techniques: []
+experiment:
+  name: smoke
+  seeds: [42]
+  injection_seed: 1337
+  fpr_targets: [0.05, 0.2]
+  shadow_count: 2
+  shadow_fraction: 0.5
+  correlation_threshold: 0.3
+  eval_batch_size: 256

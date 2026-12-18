@@ -6,6 +6,7 @@ from torchvision import transforms
 from canarywatch.config import RunConfig, get_outlier_percentage
 from canarywatch.data.chat_doctor import ChatDoctorDataset
 from canarywatch.data.cifar import CIFARDatasetWrapper
+from canarywatch.data.cifar10 import CIFAR10DatasetWrapper
 from canarywatch.data.imdb import ImdbReviewsDataset
 from canarywatch.data.med_magic import HealthCareMagicChatDataset, HealthCareMagicDataset
 from canarywatch.data.mnist import OutlierMNISTDatasetWrapper
@@ -132,6 +133,26 @@ def get_dataset(configs: RunConfig, split="train"):
             samples_per_class=configs.dataset.samples_per_class,
             classes=configs.dataset.classes,
         )
+
+    elif configs.dataset.type == "cifar10":
+        tform = transforms.Compose([transforms.PILToTensor()])
+
+        dataset = torchvision.datasets.CIFAR10(
+            root=CACHE_PATH, download=True, train=(split == "train"), transform=tform
+        )
+        # the test split is the non-member pool: never injected, never capped
+        if split == "train":
+            dataset = CIFAR10DatasetWrapper(
+                dataset,
+                classes=configs.dataset.classes,
+                outlier_mode=configs.dataset.outlier_mode,
+                outlier_number=configs.dataset.outlier_number,
+                canary_count=configs.dataset.canary_count,
+                max_samples=configs.dataset.max_samples,
+                seed=configs.experiment.injection_seed,
+            )
+        else:
+            dataset = CIFAR10DatasetWrapper(dataset, classes=configs.dataset.classes, outlier_mode="none")
 
     elif configs.dataset.type == "med":
         dataset = HealthCareMagicDataset(configs, split=split)
