@@ -80,6 +80,19 @@ report confirms plumbing on the cluster.)
 **Gate 1a:** every `report_exposure.json` must show
 `gate_correlation_ge_threshold: true`. Stop any config that fails it.
 
+**Reading 1a reports — check `mean_canary_exposure` FIRST.** If it is
+~0, the canaries are not differentiated by the model (neither memorized
+nor distinctly high-loss): the canary construction is the problem, not
+the detector, and no amount of detection quality can rescue a cohort
+with no vulnerability signal. Local-check finding (2026-12-18, 10
+epochs / 10k samples / CPU): exposure ≈ 0, rho 0.12 (p 0.23) — pure
+random-pixel canaries were indistinguishable from test samples at that
+scale, consistent with networks fitting random-label noise easily
+(Zhang et al. 2017). Remedies if the cluster 1a shows the same:
+increase epochs (memorization grows with training time), or move to
+blended canaries (real image + partial noise / wrong label — the E2
+magnitude-sweep arm) which sit at a learnable-but-anomalous point.
+
 Stage 1b after the gate (short GPU jobs, reuses checkpoints):
 
 ```bash

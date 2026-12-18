@@ -182,6 +182,7 @@ def stage_exposure(configs: RunConfig) -> None:
         "spearman_rho_anomaly_vs_exposure": float(rho),
         "p_value": float(pval),
         "mean_canary_exposure": float(np.mean(exposure)),
+        "std_canary_exposure": float(np.std(exposure)),
         "gate_correlation_ge_threshold": bool(abs(rho) >= threshold),
         "correlation_threshold": threshold,
         "note": "kill signal: no anomaly<->exposure correlation means the "
