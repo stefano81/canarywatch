@@ -56,17 +56,44 @@ class Run:
             json.dump(document, f)
         self._pending = 0
 
+    @property
+    def run_id(self) -> int | None:
+        """Numeric id parsed from a ``run_XXXX`` directory name."""
+        name = os.path.basename(os.path.normpath(self.directory))
+        if name.startswith("run_"):
+            try:
+                return int(name[4:])
+            except ValueError:
+                pass
+        return None
+
 
 _RUN: Run | None = None
 
 
-def start_run(experiment_name: str = "canarywatch", save_dir: str = "./cache/prov", rank: int = 0) -> Run:
-    """Start a new recording session; returns the active :class:`Run`.
+def start_run(
+    experiment_name: str = "canarywatch", save_dir: str = "./cache/prov", rank: int = 0, resume_dir: str | None = None
+) -> Run:
+    """Start a recording session; returns the active :class:`Run`.
 
     Run directories are numbered ``run_0000``, ``run_0001``, ... so that
-    the latest run can be discovered by counting directories.
+    the latest run can be discovered by counting directories. If
+    ``resume_dir`` holds an existing ``metrics.json``, that run is
+    continued instead (killed-job resume: previously flushed entries are
+    kept and new entries append to the same document).
     """
     global _RUN
+    if resume_dir is not None and os.path.exists(os.path.join(resume_dir, "metrics.json")):
+        _RUN = Run(resume_dir, experiment_name, rank=rank)
+        with open(_RUN.path) as f:
+            document = json.load(f)
+        _RUN.metrics = document.get("metrics", {})
+        _RUN.artifacts = document.get("artifacts", [])
+        _RUN._pending = 0
+        n_entries = sum(len(v) for v in _RUN.metrics.values())
+        print(f"=== recording: resuming {resume_dir} ({n_entries} entries on disk) ===")
+        return _RUN
+
     os.makedirs(save_dir, exist_ok=True)
     existing = [d for d in os.listdir(save_dir) if d.startswith("run_")]
     directory = os.path.join(save_dir, f"run_{len(existing):04d}")
@@ -96,6 +123,21 @@ def log_artifact(path: str) -> None:
     if run.rank != 0:
         return
     run.artifacts.append(path)
+
+
+def truncate_from(epoch: int) -> None:
+    """Drop all metric entries with ``step >= epoch`` and flush.
+
+    Used when training resumes from an epoch checkpoint: the interrupted
+    epoch may have partially flushed entries that the resumed run will
+    re-execute, so they are removed to keep the record consistent.
+    """
+    run = _active_run()
+    if run.rank != 0:
+        return
+    for name in run.metrics:
+        run.metrics[name] = [entry for entry in run.metrics[name] if entry["step"] < epoch]
+    run.flush()
 
 
 def log_system_metrics(step: int = 0) -> None:

@@ -47,13 +47,35 @@ benchmark fallback framing (plan §5).
 ## 0. Pre-flight (Monday morning, ~15 min, one small job)
 
 ```bash
-git pull && uv sync
+git pull && uv sync   # sync ONCE before submitting; jobs never sync
 mkdir -p out
 # GPU sanity — fail in seconds if the node's GPU is mis-mounted:
 bsub -gpu "num=1:gmem=8000" -n 4 -M 16000 -W 00:15 \
      -o out/cw_gpucheck_%J.out -e out/cw_gpucheck_%J.err \
      bash scripts/smoke_gpu.sh
 ```
+
+## Killed jobs: always resubmit the same command
+
+Every job is incremental and resumable — a kill (queue policy, walltime)
+loses at most one epoch of work:
+
+- **train** writes an epoch checkpoint (model + optimizer + RNG states,
+  atomically) every epoch and flushes metrics continuously; the manifest
+  is written the moment the run starts. Resubmitting the same command
+  resumes the SAME run directory from the last epoch checkpoint, and
+  metrics are truncated to the checkpointed epoch so no batch is
+  double-recorded.
+- **shadow** (array elements) skip themselves if their .npz exists; a
+  killed element resumes from its own per-epoch checkpoint.
+- **exposure / yeom / lira / detect / diagnose / calibrate** are
+  idempotent: cached losses (invalidated automatically if the training
+  run changed), report rewrite. They fail fast with a clear message if
+  the train stage never completed.
+- **lira** reports which array elements are missing and aggregates what
+  exists; resubmit after the missing elements finish.
+- Job scripts prefetch the dataset with 3 retries, so a transient
+  download failure no longer burns an allocation.
 
 ## 1. Calibration (Track A prerequisite, ~1 GPU-h, submit immediately)
 

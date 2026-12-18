@@ -98,3 +98,6 @@ run logs (per-sample, per-epoch records aligned via `Indices`):
 - RMIA for the BERT/LLM tier; text-tier configs (IMDB, HealthCareMagic).
 - E3 calibration of the batch-detector threshold (currently WLF alpha
   fixed at 0.05; the original code's 0.8 flagged ~80% of batches).
+- Resume support in the Lightning/DeepSpeed routines (`canary-train-lightning`,
+  `canary-train-deepspeed`) — only the single-GPU routine and the shadow
+  trainer checkpoint per epoch; the LLM tier is Phase 2.

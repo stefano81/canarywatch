@@ -11,14 +11,15 @@ from canarywatch.config import RunConfig
 from canarywatch.evaluation.metrics import calculate_metrics
 from canarywatch.getters import get_criterion, get_dataloader, get_dataset, get_model, get_optimizer
 from canarywatch.paths import CACHE_PATH
+from canarywatch.training.checkpoint import load_checkpoint, save_checkpoint
 from canarywatch.training.gradient import compute_gradient_norm_per_layer
 from canarywatch.training.seed import set_seed
 
 
-def train_model(configs: RunConfig, model, criterion, optimizer, train_loader):
+def train_model(configs: RunConfig, model, criterion, optimizer, train_loader, start_epoch=0, checkpoint_path=None):
     criterion_ps = get_criterion(configs, reduction="none")
     model.train()
-    for e in range(configs.run.epochs):
+    for e in range(start_epoch, configs.run.epochs):
         for indices, is_outlier, X_batch, y_batch in tqdm(train_loader):
             step_time = time.time()
             optimizer.zero_grad()
@@ -66,6 +67,9 @@ def train_model(configs: RunConfig, model, criterion, optimizer, train_loader):
 
             # recording.log_system_metrics(step=e)
 
+        if checkpoint_path is not None:
+            save_checkpoint(checkpoint_path, model, optimizer, e + 1)
+
 
 def test_model(configs: RunConfig, model, criterion, test_loader):
     model.eval()
@@ -81,7 +85,13 @@ def test_model(configs: RunConfig, model, criterion, test_loader):
     return acc_criterion / len(test_loader)
 
 
-def main(configs: RunConfig, config_path: str | None = None):
+def main(
+    configs: RunConfig,
+    config_path: str | None = None,
+    run_dir: str | None = None,
+    checkpoint_path: str | None = None,
+    on_run_started=None,
+):
 
     os.environ["HF_HOME"] = CACHE_PATH
     os.environ["HF_DATASETS_CACHE"] = CACHE_PATH
@@ -94,7 +104,9 @@ def main(configs: RunConfig, config_path: str | None = None):
     if configs.model.type == "granite":
         torch.set_default_dtype(torch.bfloat16)
 
-    recording.start_run(experiment_name="canarywatch", save_dir=f"{CACHE_PATH}/prov")
+    run = recording.start_run(experiment_name="canarywatch", save_dir=f"{CACHE_PATH}/prov", resume_dir=run_dir)
+    if on_run_started is not None:
+        on_run_started(run)
 
     if config_path is not None:
         recording.log_artifact(config_path)
@@ -106,7 +118,22 @@ def main(configs: RunConfig, config_path: str | None = None):
         model = get_model(configs).to(configs.run.device)
         optimizer = get_optimizer(configs, model)
 
-        train_model(configs, model, criterion, optimizer, train_loader)
+        start_epoch = 0
+        if checkpoint_path is not None and os.path.exists(checkpoint_path):
+            start_epoch = load_checkpoint(checkpoint_path, model, optimizer)
+            model = model.to(configs.run.device)
+            recording.truncate_from(start_epoch)
+            print(f"=== train: resuming from epoch {start_epoch} / {configs.run.epochs} ===")
+        if start_epoch < configs.run.epochs:
+            train_model(
+                configs,
+                model,
+                criterion,
+                optimizer,
+                train_loader,
+                start_epoch=start_epoch,
+                checkpoint_path=checkpoint_path,
+            )
 
         os.makedirs(f"{CACHE_PATH}/models", exist_ok=True)
         ckpt_path = (
