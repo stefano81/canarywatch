@@ -70,11 +70,23 @@ identical across seeds (E6).
 - `report_exposure.json`, `report_yeom.json`, `report_lira.json` —
   stage results and gate booleans (kill/go)
 
+## Implemented baselines
+
+`canarywatch.experiments.baselines` computes the trajectory rankers from
+run logs (per-sample, per-epoch records aligned via `Indices`):
+
+- **LT-IQR** (`pollock2024free`, Eq. 13: quantile spread of the loss
+  trace, defaults 0.25/0.75) — the C3 comparison cohort, included in
+  every `report_yeom.json` / `report_lira.json` as `lt_iqr_topk` with its
+  own gate boolean
+- **AUM** (Pleiss 2020), **forgetting events** (Toneva 2019), **dataset
+  cartography** (Swayamdipta 2022) — need runs trained with the
+  `Sample_margin` / `Sample_correct` / `Sample_prob` logging (runs trained
+  before that logging landed only have `Sample_loss`)
+- **Isolation Forest** on raw inputs (data-space baseline)
+
 ## Not implemented yet (tracked in the experiment plan)
 
-- LT-IQR cohort (`pollock2024free`) — needs the paper's exact trajectory
-  definition (Phase 0.5 reading); the naive per-sample-loss cohort is the
-  interim C3 baseline.
 - RMIA for the BERT/LLM tier; text-tier configs (IMDB, HealthCareMagic).
 - E3 calibration of the batch-detector threshold (currently WLF alpha
   fixed at 0.05; the original code's 0.8 flagged ~80% of batches).

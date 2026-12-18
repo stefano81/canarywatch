@@ -22,8 +22,8 @@ from canarywatch.detection.common import (
 )
 from canarywatch.detection.wlf import compute_wlf
 from canarywatch.experiments.attacks import tpr_at_fpr
+from canarywatch.experiments.baselines import per_sample_traces
 from canarywatch.identification.common import get_sample_ground_truth
-from canarywatch.reader import get_metric
 
 # identification-stage detector default (E3 calibration pending; the
 # original code's 0.8 flagged ~80% of batches — 0.05 flags the lowest-5%
@@ -73,24 +73,10 @@ def flagged_cohort(metrics_path, configs: RunConfig, thr=None, alpha=WLF_ALPHA):
 
 
 def naive_loss_cohort(metrics_path, k):
-    """Top-k samples by final-epoch per-sample training loss, from the
-    Sample_loss + Indices records of a run. Returns (top_k_indices, losses)."""
-    with open(metrics_path) as f:
-        data = json.load(f)
-
-    losses = get_metric(data, "Sample_loss")
-    indices = get_metric(data, "Indices")
-    last_epoch = int(losses["epoch"].max())
-
-    sl = losses[losses["epoch"] == last_epoch]["value"].tolist()
-    ix = indices[indices["epoch"] == last_epoch]["value"].tolist()
-    if len(sl) != len(ix):
-        raise ValueError("Sample_loss/Indices misaligned: per-sample loss logging was incomplete")
-
-    final: dict[int, float] = {}
-    for idx_list, loss_list in zip(ix, sl, strict=True):
-        for i, loss in zip(idx_list, loss_list, strict=True):
-            final[int(i)] = float(loss)
+    """Top-k samples by final-epoch per-sample training loss. Returns
+    (top_k_indices, final_epoch_losses)."""
+    traces = per_sample_traces(metrics_path, "Sample_loss")
+    final = {i: float(t[-1]) for i, t in traces.items()}
 
     ranked = sorted(final, key=final.get, reverse=True)
     return ranked[:k], final

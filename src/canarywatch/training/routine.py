@@ -37,6 +37,20 @@ def train_model(configs: RunConfig, model, criterion, optimizer, train_loader):
             except (ValueError, RuntimeError):
                 pass  # per-sample loss undefined for this model/target shape
 
+            # margin / correctness / true-class probability per sample:
+            # feeds the AUM, forgetting-events and cartography baselines
+            try:
+                targets = y_batch.argmax(dim=-1)
+                idx = targets.unsqueeze(-1)
+                true_logit = outputs.gather(-1, idx).squeeze(-1)
+                highest_other = outputs.scatter(-1, idx, float("-inf")).max(dim=-1).values
+                recording.log_metric("Sample_margin", (true_logit - highest_other).tolist(), step=e)
+                recording.log_metric("Sample_correct", (outputs.argmax(dim=-1) == targets).tolist(), step=e)
+                probs = torch.softmax(outputs, dim=-1)
+                recording.log_metric("Sample_prob", probs.gather(-1, idx).squeeze(-1).tolist(), step=e)
+            except (ValueError, RuntimeError, IndexError):
+                pass  # margins undefined for this model/target shape
+
             loss.backward()
             optimizer.step()
             end_time = time.time()

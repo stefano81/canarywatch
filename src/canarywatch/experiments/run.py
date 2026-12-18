@@ -19,6 +19,7 @@ under ``$OUTLIERS_CACHE_PATH/experiments/<name>_seed<seed>/``.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -37,6 +38,7 @@ from canarywatch.experiments.attacks import (
     roc_auc,
     shadow_member_mask,
 )
+from canarywatch.experiments.baselines import lt_iqr_cohort
 from canarywatch.experiments.cohorts import cohort_tpr_table, flagged_cohort, naive_loss_cohort
 from canarywatch.experiments.shadows import train_shadow
 from canarywatch.getters import get_criterion, get_dataset, get_model
@@ -99,6 +101,14 @@ def _write_report(configs: RunConfig, stage: str, payload: dict) -> None:
     path.write_text(json.dumps(payload, indent=2))
     print(json.dumps(payload, indent=2))
     print(f"=== {stage} report -> {path}")
+
+
+def _lt_iqr_gate(table: dict, lowest_fpr: float) -> bool | None:
+    """True if the flagged cohort matches or beats the LT-IQR cohort at the
+    lowest FPR; None when no LT-IQR cohort could be built for this run."""
+    if "lt_iqr_topk" not in table:
+        return None
+    return bool(table["flagged"][f"tpr@{lowest_fpr:g}"] >= table["lt_iqr_topk"][f"tpr@{lowest_fpr:g}"])
 
 
 def stage_train(configs: RunConfig, config_path: str | None = None) -> None:
@@ -168,15 +178,21 @@ def stage_exposure(configs: RunConfig) -> None:
 def _cohorts(configs: RunConfig, scores: np.ndarray, sample_gt, flagged, k_override=None):
     canary_indices = [i for i, g in enumerate(sample_gt) if g]
     k = k_override or configs.experiment.naive_cohort_k or len(flagged)
-    naive, _final = naive_loss_cohort(_metrics_path(configs), k)
-    flagged_set = set(flagged)
-    unflagged = [i for i in range(len(sample_gt)) if i not in flagged_set]
-    return {
+    metrics_path = _metrics_path(configs)
+    naive, _final = naive_loss_cohort(metrics_path, k)
+    cohorts = {
         "flagged": flagged,
         "naive_loss_topk": naive,
         "canaries": canary_indices,
-        "unflagged_members": unflagged,
-    }, k
+    }
+    # LT-IQR (Pollock et al., arXiv:2411.05743): the strongest cheap
+    # vulnerability ranker — the C3 gate compares against it too.
+    # Skipped when Sample_loss traces are unavailable for this run.
+    with contextlib.suppress(KeyError, ValueError):
+        cohorts["lt_iqr_topk"] = lt_iqr_cohort(metrics_path, k)
+    flagged_set = set(flagged)
+    cohorts["unflagged_members"] = [i for i in range(len(sample_gt)) if i not in flagged_set]
+    return cohorts, k
 
 
 def stage_yeom(configs: RunConfig) -> None:
@@ -200,9 +216,11 @@ def stage_yeom(configs: RunConfig) -> None:
         "gate_flagged_beats_naive": bool(
             table["flagged"][f"tpr@{lowest:g}"] >= table["naive_loss_topk"][f"tpr@{lowest:g}"]
         ),
-        "note": "C3 gate: the flagged cohort must match or beat the naive "
-        "per-sample-loss cohort at the lowest FPR, otherwise the detector "
-        "adds nothing beyond loss magnitude",
+        "gate_flagged_beats_lt_iqr": _lt_iqr_gate(table, lowest),
+        "note": "C3 gate: the flagged cohort must match or beat BOTH the "
+        "naive per-sample-loss cohort and the LT-IQR cohort at the lowest "
+        "FPR, otherwise the detector adds nothing beyond cheap "
+        "training-loss signals",
     }
     _write_report(configs, "yeom", payload)
 
@@ -268,9 +286,10 @@ def stage_lira(configs: RunConfig) -> None:
         "gate_flagged_beats_naive": bool(
             table["flagged"][f"tpr@{lowest:g}"] >= table["naive_loss_topk"][f"tpr@{lowest:g}"]
         ),
+        "gate_flagged_beats_lt_iqr": _lt_iqr_gate(table, lowest),
         "note": "decision gate (plan §4): flagged-cohort lift must be "
-        "significant AND match or beat the naive cohort, else rescope to "
-        "the data-quality / negative-result framing",
+        "significant AND match or beat the naive-loss and LT-IQR cohorts, "
+        "else rescope to the data-quality / negative-result framing",
     }
     _write_report(configs, "lira", payload)
 
