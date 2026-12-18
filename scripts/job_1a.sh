@@ -19,4 +19,5 @@ mkdir -p out
 
 uv run canary-experiment --stage train    --config "$CONFIG" --seed "$SEED"
 uv run canary-experiment --stage exposure --config "$CONFIG" --seed "$SEED"
-echo "=== job_1a: DONE — check gate in the report above ==="
+uv run canary-experiment --stage diagnose --config "$CONFIG" --seed "$SEED"
+echo "=== job_1a: DONE — check gate + batch-channel AUC in the reports above ==="

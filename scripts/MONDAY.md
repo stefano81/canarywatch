@@ -13,6 +13,37 @@ Two tracks:
   decision from the paper session (arXiv 2605.24420 / 2606.10481 /
   2611.37966) and (2) the calibration run.
 
+## ⚠ Friday local-check findings — read before submitting Track A
+
+Two medium-scale local probes (ResNet18, 10k CIFAR-10, 100 canaries, CPU;
+runs `local_check` 10 epochs and `local_check30` 30 epochs) produced a
+decision-grade result at zero GPU cost:
+
+1. **The vulnerability premise is alive:** canary exposure grows with
+   training time — mean canary loss z-score vs non-members went from
+   ~0.00 (10 epochs) to **-0.58** (30 epochs): canaries ARE memorized.
+2. **The batch-telemetry channel is diluted to chance:** canary-carrying
+   batches (47% of all batches at this density) are statistically
+   indistinguishable from clean batches in EVERY logged channel —
+   batch-loss AUC 0.51-0.55, step-time 0.51, best per-layer gradient
+   norm 0.52 — even though the per-SAMPLE signal is huge (canary loss
+   deviation +1.2 for the first 6 epochs). Arithmetic: one canary shifts
+   a 64-sample batch mean by ~1.2/64 ≈ 0.02 against ~0.1 batch noise.
+   No detector tuning recovers a channel at AUC 0.5.
+3. Consequence: `--stage diagnose` (now part of job_1a) reports exactly
+   these numbers for any run; check `batch_channel_auc_per_window`
+   first when reading 1a results.
+
+**Implication for Monday:** the 12-job Track-A matrix would likely
+re-confirm a null at ~24 GPU-h. The cluster protocol differs in one
+favorable direction (bs 32 → each canary weighs 1/32, not 1/64), so the
+recommendation is **one confirmation job, not the matrix**; expand only
+if it surprises. Track B is unaffected and is now the primary submission
+surface — and its expected outcome (per-sample baselines beating batch
+telemetry) is itself the R1 story. Feed this finding to the paper
+session alongside Phase 0.5: it strengthens the negative-result /
+benchmark fallback framing (plan §5).
+
 ## 0. Pre-flight (Monday morning, ~15 min, one small job)
 
 ```bash
@@ -56,23 +87,28 @@ done
 Also run `--stage detect` on the Track-A canary runs once they exist
 (same table, canary ground truth) — `job_trackb.sh` works for any config.
 
-## 2b. Track A — security escalation (GATED)
+## 2b. Track A — security escalation (GATED, and see the Friday findings above)
 
 **Precondition:** the paper session's Phase-0.5 go decision. If the
 reading kills the detector framing, skip to Track B + the text tier and
 bank the negative result.
 
-Stage 1a per config (train + canary exposure, ~2 GPU-h each):
+**Recommended: ONE confirmation job** (cluster protocol has 2x the
+per-canary batch weight of the local probe; ~2 GPU-h):
 
 ```bash
-for CFG in cifar10_resnet18 cifar10_mlp cifar10_tinyvit cifar10_resnet18_timing; do
-  for SEED in 42 43 44; do
-    bsub -gpu "num=1:gmem=8000" -n 4 -M 16000 -W 03:00 \
-         -o out/cw_1a_${CFG}_s${SEED}_%J.out -e out/cw_1a_${CFG}_s${SEED}_%J.err \
-         bash scripts/job_1a.sh configs/experiments/${CFG}.yaml ${SEED}
-  done
-done
+bsub -gpu "num=1:gmem=8000" -n 4 -M 16000 -W 03:00 \
+     -o out/cw_1a_confirm_%J.out -e out/cw_1a_confirm_%J.err \
+     bash scripts/job_1a.sh configs/experiments/cifar10_resnet18.yaml 42
 ```
+
+Read `report_diagnose.json` (batch AUC) and `report_exposure.json`
+together: meaningful batch AUC (> 0.6) + canary exposure < 0 means the
+channel works on the cluster protocol and the full matrix below is
+worth submitting; AUC ~0.5 confirms the dilution finding — stop Track A
+and bank the result.
+
+Full matrix — ONLY if the confirmation job surprises favorably:
 
 (TinyViT is the expensive one — submit it after the resnet18 seed 42
 report confirms plumbing on the cluster.)

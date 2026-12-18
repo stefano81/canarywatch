@@ -45,6 +45,7 @@ from canarywatch.experiments.detection_eval import detection_report
 from canarywatch.experiments.shadows import train_shadow
 from canarywatch.getters import get_criterion, get_dataset, get_model
 from canarywatch.paths import CACHE_PATH
+from canarywatch.reader import get_metric
 
 
 def _exp_dir(configs: RunConfig) -> Path:
@@ -320,6 +321,70 @@ def stage_calibrate(configs: RunConfig) -> None:
     print(f"=== calibrate: shared calibration -> {path}")
 
 
+def stage_diagnose(configs: RunConfig) -> None:
+    """Batch-channel diagnostic: is there ANY batch-level signal to detect?
+
+    Reports, per epoch, the mean canary vs normal per-sample loss
+    deviation (the per-SAMPLE signal), and the canary-batch vs clean-batch
+    AUC of every detection-metric channel over epoch windows (the BATCH
+    signal after dilution). AUC ~0.5 across channels means the batch
+    telemetry carries no per-sample information at this outlier density
+    and batch size — no detector tuning can recover it."""
+    with open(_metrics_path(configs)) as f:
+        data = json.load(f)
+
+    idx = get_metric(data, "Indices")
+    out = get_metric(data, "Outlier")
+    sl = get_metric(data, "Sample_loss")
+
+    has_canary = np.array([any(o) for o in out["value"]])
+    all_epochs = sorted(idx["epoch"].unique())
+
+    deviation = {}
+    for e in all_epochs:
+        rows = sl[sl["epoch"] == e]["value"].tolist()
+        idxs = idx[idx["epoch"] == e]["value"].tolist()
+        outs = out[out["epoch"] == e]["value"].tolist()
+        canary, normal = [], []
+        for il, vl, ol in zip(idxs, rows, outs, strict=True):
+            for _i, v, o in zip(il, vl, ol, strict=True):
+                (canary if o else normal).append(v)
+        deviation[int(e)] = {
+            "canary_loss": float(np.mean(canary)) if canary else None,
+            "normal_loss": float(np.mean(normal)) if normal else None,
+        }
+
+    windows = {}
+    n_epochs = len(all_epochs)
+    bounds = [0, n_epochs // 4, n_epochs // 2, 3 * n_epochs // 4, n_epochs]
+    for w in range(4):
+        lo, hi = bounds[w], bounds[w + 1]
+        mask = idx["epoch"].isin(all_epochs[lo:hi]).to_numpy()
+        row = {}
+        for channel in configs.detection.metrics:
+            values = get_metric(data, channel)["value"].to_numpy()
+            if len(values) == len(has_canary) and len(np.unique(has_canary[mask])) == 2:
+                pos = values[mask & has_canary]
+                neg = values[mask & ~has_canary]
+                if len(pos) and len(neg):
+                    row[channel] = roc_auc(pos, neg)
+        windows[f"epochs[{lo}:{hi}]"] = row
+
+    payload = {
+        "stage": "diagnose",
+        "n_batches": int(len(has_canary)),
+        "canary_batch_fraction": float(has_canary.mean()),
+        "per_epoch_canary_vs_normal_loss": deviation,
+        "batch_channel_auc_per_window": windows,
+        "note": "batch AUC ~0.5 in every channel means outlier batches are "
+        "indistinguishable: the per-sample signal is diluted below the "
+        "batch noise (deviation/batch_size << batch std). No detector "
+        "tuning recovers this — reduce batch size, raise outlier "
+        "deviation, or accept the channel limit.",
+    }
+    _write_report(configs, "diagnose", payload)
+
+
 def stage_detect(configs: RunConfig) -> None:
     """R1 detection-endpoint table: average precision and precision@k of
     every method against the injected-outlier ground truth."""
@@ -333,7 +398,9 @@ def cli():
     load_dotenv()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--stage", choices=["train", "exposure", "yeom", "shadow", "lira", "calibrate", "detect"], required=True
+        "--stage",
+        choices=["train", "exposure", "yeom", "shadow", "lira", "calibrate", "detect", "diagnose"],
+        required=True,
     )
     parser.add_argument("--config", default="configs/experiments/cifar10_resnet18.yaml")
     parser.add_argument("--seed", type=int, default=None, help="override run.seed")
@@ -359,6 +426,8 @@ def cli():
             stage_calibrate(configs)
         case "detect":
             stage_detect(configs)
+        case "diagnose":
+            stage_diagnose(configs)
 
 
 def _maybe_jobindex() -> int | None:
